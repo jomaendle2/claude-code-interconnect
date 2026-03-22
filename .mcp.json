@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "interconnect": {
+      "command": "sh",
+      "args": ["-c", "DIR=\"${CLAUDE_PLUGIN_ROOT:-.}\"; cd \"$DIR\" && bun install --no-summary && exec bun src/server.ts"]
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "interconnect",
+  "description": "Connect multiple Claude Code instances as collaborative peers via channels.",
+  "version": "0.1.0",
+  "keywords": ["channel", "collaboration", "mcp", "peers"]
+}
