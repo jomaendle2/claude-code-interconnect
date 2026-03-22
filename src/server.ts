@@ -48,7 +48,6 @@ const authToken = getOrCreateAuthToken()
 const brokerPeers = new Map<ServerWebSocket<unknown>, string>()
 const brokerPeersByName = new Map<string, ServerWebSocket<unknown>>()
 const brokerRateLimitCounters = new Map<string, { count: number; windowStart: number }>()
-let isBroker = false
 
 function brokerIsRateLimited(name: string): boolean {
   const now = Date.now()
@@ -121,8 +120,9 @@ function tryStartBroker(): boolean {
           }
 
           if (msg.type === 'register') {
-            const name = (msg as { name: string }).name
-            const token = (msg as { token?: string }).token
+            const regMsg = msg as Extract<ControlMessage, { type: 'register' }>
+            const name = regMsg.name
+            const token = regMsg.token
             if (!isValidPeerName(name)) {
               ws.send(JSON.stringify({ type: 'register-error', reason: `Invalid peer name "${name}". Must match /^[a-zA-Z0-9_-]{1,64}$/` }))
               return
@@ -173,7 +173,7 @@ function tryStartBroker(): boolean {
               if (targetWs) {
                 targetWs.send(data)
               } else {
-                ws.send(JSON.stringify({ type: 'register-error', reason: `Peer "${msg.to}" not found` }))
+                ws.send(JSON.stringify({ type: 'route-error', reason: `Peer "${msg.to}" not found` }))
               }
             }
           }
@@ -183,7 +183,6 @@ function tryStartBroker(): boolean {
         },
       },
     })
-    isBroker = true
     log(`[broker] Listening on ws://${BROKER_HOST}:${BROKER_PORT}`)
     return true
   } catch {
@@ -345,7 +344,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
 // WEBSOCKET CLIENT (connects to broker — even if we ARE the broker)
 // ============================================================
 let ws: WebSocket | null = null
-let peerListResolve: ((peers: string[]) => void) | null = null
+const peerListResolvers: Array<(peers: string[]) => void> = []
 
 function sendToBroker(msg: WireMessage): boolean {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -358,11 +357,14 @@ function sendToBroker(msg: WireMessage): boolean {
 
 function requestPeerList(): Promise<string[]> {
   return new Promise((resolve) => {
-    peerListResolve = resolve
-    sendToBroker({ type: 'list-peers' })
+    peerListResolvers.push(resolve)
+    if (peerListResolvers.length === 1) {
+      sendToBroker({ type: 'list-peers' })
+    }
     setTimeout(() => {
-      if (peerListResolve === resolve) {
-        peerListResolve = null
+      const idx = peerListResolvers.indexOf(resolve)
+      if (idx !== -1) {
+        peerListResolvers.splice(idx, 1)
         resolve([])
       }
     }, 3000)
@@ -387,18 +389,22 @@ function handleBrokerMessage(raw: string) {
   }
 
   if (msg.type === 'register-ok') {
-    log(`Registered as ${(msg as ControlMessage & { name: string }).name}`)
+    log(`Registered as ${(msg as Extract<ControlMessage, { type: 'register-ok' }>).name}`)
     return
   }
   if (msg.type === 'register-error') {
-    log(`Registration error: ${(msg as ControlMessage & { reason: string }).reason}`)
+    log(`Registration error: ${(msg as Extract<ControlMessage, { type: 'register-error' }>).reason}`)
+    return
+  }
+  if (msg.type === 'route-error') {
+    log(`Route error: ${(msg as Extract<ControlMessage, { type: 'route-error' }>).reason}`)
     return
   }
   if (msg.type === 'peers-list') {
-    const peers = (msg as ControlMessage & { peers: string[] }).peers
-    if (peerListResolve) {
-      peerListResolve(peers)
-      peerListResolve = null
+    const peersList = msg as Extract<ControlMessage, { type: 'peers-list' }>
+    const resolvers = peerListResolvers.splice(0)
+    for (const resolve of resolvers) {
+      resolve(peersList.peers)
     }
     return
   }

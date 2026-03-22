@@ -2,5 +2,9 @@
   "name": "interconnect",
   "description": "Connect multiple Claude Code instances as collaborative peers via channels.",
   "version": "0.1.0",
+  "author": "jomaendle2",
+  "repository": "https://github.com/jomaendle2/claude-code-interconnect",
+  "homepage": "https://github.com/jomaendle2/claude-code-interconnect",
+  "license": "MIT",
   "keywords": ["channel", "collaboration", "mcp", "peers"]
 }

@@ -4,17 +4,18 @@
  * when triggered from a WebSocket onmessage handler?
  *
  * This simulates what happens when a peer message arrives:
- * 1. Start broker
+ * 1. Start a server instance (which embeds the broker)
  * 2. Start an MCP server with channel capability (writing to a captured stream, not real stdio)
  * 3. Connect to broker via WebSocket
  * 4. Send a message FROM a second WebSocket client TO our server
  * 5. Check if the notification appears in the captured stdout
  */
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
-import { BROKER_PORT, BROKER_HOST, isPeerMessage, type PeerMessage, type WireMessage } from './src/protocol.js'
+import { BROKER_PORT, BROKER_HOST, isPeerMessage, type PeerMessage, type WireMessage } from '../src/protocol.js'
 import { Writable, Readable } from 'node:stream'
 import { spawn } from 'node:child_process'
 
+const TEST_AUTH_TOKEN = 'test-token-notification-123'
 const log = (msg: string) => console.error(`[test] ${msg}`)
 
 // --- Capture stdout: create a writable stream that collects data ---
@@ -29,14 +30,20 @@ const fakeStdout = new Writable({
 // Create a readable stream for stdin (we'll push the MCP initialize handshake)
 const fakeStdin = new Readable({ read() {} })
 
-// --- Start the broker ---
-log('Starting broker...')
-const brokerProc = spawn('bun', ['src/broker.ts'], {
-  stdio: ['ignore', 'ignore', 'inherit'], // inherit stderr for broker logs
-  env: { ...process.env, INTERCONNECT_BROKER_PORT: String(BROKER_PORT), INTERCONNECT_BROKER_PERSIST: '1' },
+// --- Start a server instance (embeds the broker) ---
+log('Starting server (embedded broker)...')
+const serverProc = spawn('bun', ['src/server.ts'], {
+  cwd: new URL('..', import.meta.url).pathname,
+  stdio: ['pipe', 'pipe', 'inherit'],
+  env: {
+    ...process.env,
+    INTERCONNECT_BROKER_PORT: String(BROKER_PORT),
+    INTERCONNECT_PEER_NAME: 'server-host',
+    INTERCONNECT_AUTH_TOKEN: TEST_AUTH_TOKEN,
+  },
 })
-await new Promise(r => setTimeout(r, 1000))
-log('Broker should be running')
+await new Promise(r => setTimeout(r, 2000))
+log('Server should be running with embedded broker')
 
 // --- Create MCP server ---
 const mcp = new Server(
@@ -51,8 +58,6 @@ const mcp = new Server(
 )
 
 // Connect MCP server with our fake stdio
-// The StdioServerTransport reads from stdin and writes to stdout
-// We need to import it and construct with our fake streams
 const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js')
 const transport = new StdioServerTransport(fakeStdin as any, fakeStdout as any)
 await mcp.connect(transport)
@@ -75,11 +80,6 @@ await new Promise(r => setTimeout(r, 500))
 // Check what came out on stdout (should be init response)
 let output = Buffer.concat(capturedChunks).toString('utf-8')
 log(`After init, stdout has ${output.length} bytes`)
-const initLines = output.split('\n').filter(Boolean)
-for (const line of initLines) {
-  const parsed = JSON.parse(line)
-  log(`  stdout line: method=${parsed.method ?? 'response'} id=${parsed.id ?? '-'}`)
-}
 
 // Send initialized notification
 const initializedNotif = JSON.stringify({
@@ -97,7 +97,7 @@ log('Connecting to broker as peer-test...')
 const ws = new WebSocket(`ws://${BROKER_HOST}:${BROKER_PORT}`)
 await new Promise<void>((resolve, reject) => {
   ws.onopen = () => {
-    ws.send(JSON.stringify({ type: 'register', name: 'peer-test' }))
+    ws.send(JSON.stringify({ type: 'register', name: 'peer-test', token: TEST_AUTH_TOKEN }))
     resolve()
   }
   ws.onerror = () => reject(new Error('ws connect failed'))
@@ -155,7 +155,7 @@ log('Connecting sender...')
 const sender = new WebSocket(`ws://${BROKER_HOST}:${BROKER_PORT}`)
 await new Promise<void>((resolve, reject) => {
   sender.onopen = () => {
-    sender.send(JSON.stringify({ type: 'register', name: 'sender' }))
+    sender.send(JSON.stringify({ type: 'register', name: 'sender', token: TEST_AUTH_TOKEN }))
     resolve()
   }
   sender.onerror = () => reject(new Error('sender connect failed'))
@@ -191,7 +191,7 @@ if (output.length === 0) {
       log(`  method: ${parsed.method}`)
       log(`  params: ${JSON.stringify(parsed.params)}`)
       if (parsed.method === 'notifications/claude/channel') {
-        log('  ✅ CHANNEL NOTIFICATION FOUND!')
+        log('  CHANNEL NOTIFICATION FOUND!')
       }
     } catch {
       log(`  raw: ${line.slice(0, 200)}`)
@@ -202,5 +202,5 @@ if (output.length === 0) {
 // Cleanup
 ws.close()
 sender.close()
-brokerProc.kill()
+serverProc.kill()
 process.exit(output.includes('notifications/claude/channel') ? 0 : 1)

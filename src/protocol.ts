@@ -5,7 +5,6 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 export const BROKER_PORT = Number(process.env.INTERCONNECT_BROKER_PORT) || 4242
 export const BROKER_HOST = '127.0.0.1'
 export const STATE_DIR = join(homedir(), '.claude', 'interconnect')
-export const PID_FILE = join(STATE_DIR, 'broker.pid')
 export const MAX_MESSAGE_SIZE = 1024 * 1024 // 1 MB
 export const RATE_LIMIT_WINDOW_MS = 1000  // 1 second window
 export const RATE_LIMIT_MAX_MESSAGES = 50 // max messages per window per peer
@@ -57,6 +56,7 @@ export type ControlMessage =
   | { type: 'register'; name: string; token: string }
   | { type: 'register-ok'; name: string }
   | { type: 'register-error'; reason: string }
+  | { type: 'route-error'; reason: string }
   | { type: 'list-peers' }
   | { type: 'peers-list'; peers: string[] }
   | { type: 'disconnect' }
@@ -75,10 +75,6 @@ export function isPeerMessage(msg: WireMessage): msg is PeerMessage {
     typeof (msg as PeerMessage).type === 'string' &&
     VALID_PEER_MESSAGE_TYPES.has((msg as PeerMessage).type)
   )
-}
-
-export function isControlMessage(msg: WireMessage): msg is ControlMessage {
-  return !isPeerMessage(msg)
 }
 
 export function makeId(): string {

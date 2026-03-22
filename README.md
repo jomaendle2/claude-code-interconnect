@@ -102,7 +102,6 @@ When a command arrives from another peer, Claude Code will automatically see it 
 |---------------------|---------|-------------|
 | `INTERCONNECT_PEER_NAME` | Auto-generated (e.g. `peer-a1b2`) | Override the peer name (must match `/^[a-zA-Z0-9_-]{1,64}$/`) |
 | `INTERCONNECT_BROKER_PORT` | `4242` | Override the broker WebSocket port |
-| `INTERCONNECT_BROKER_PERSIST` | `0` | Set to `1` to keep the broker alive after all peers disconnect |
 | `INTERCONNECT_AUTH_TOKEN` | Auto-generated | Override the shared secret used for peer authentication |
 
 ## Security
@@ -128,6 +127,7 @@ Messages follow a typed protocol with two categories:
 
 **Control messages** — internal broker communication:
 - `register` / `register-ok` / `register-error` — Peer registration handshake
+- `route-error` — Target peer not found during message routing
 - `list-peers` / `peers-list` — Peer discovery
 - `disconnect` — Graceful shutdown
 
@@ -142,14 +142,11 @@ bun install
 # Run the MCP server directly
 bun src/server.ts
 
-# Run the standalone broker (alternative to embedded)
-bun src/broker.ts
-
 # Run end-to-end tests
-bun test-e2e.ts
+bun tests/e2e.test.ts
 
 # Run notification diagnostics
-bun test-notification.ts
+bun tests/notification.test.ts
 ```
 
 ### Project Structure
@@ -157,13 +154,15 @@ bun test-notification.ts
 ```
 src/
   server.ts       # MCP server + embedded broker
-  broker.ts       # Standalone broker (alternative)
   protocol.ts     # Message types and protocol constants
 commands/
   peers.md        # /peers slash command
 skills/
   collaboration/
     SKILL.md      # Collaboration handling skill
+tests/
+  e2e.test.ts     # End-to-end messaging test
+  notification.test.ts  # Channel notification diagnostic
 ```
 
 ## License
