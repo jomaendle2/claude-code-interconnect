@@ -48,9 +48,27 @@ git clone https://github.com/jomaendle2/claude-code-interconnect.git ~/.claude/p
 - [Bun](https://bun.sh/) runtime (`curl -fsSL https://bun.sh/install | bash`)
 - Claude Code with MCP and channel notification support
 
+## Quick Start
+
+Make sure the port is clear (no leftover broker processes), then start two Claude Code sessions:
+
+**Terminal 1:**
+```bash
+claude --plugin-dir /path/to/claude-code-interconnect --dangerously-load-development-channels server:interconnect
+```
+
+**Terminal 2 (with a custom peer name):**
+```bash
+INTERCONNECT_PEER_NAME=reviewer claude --plugin-dir /path/to/claude-code-interconnect --dangerously-load-development-channels server:interconnect
+```
+
+The first instance automatically becomes the broker. Both instances can now send messages and commands to each other.
+
+> **Note:** The `--dangerously-load-development-channels` flag is required because this plugin uses Claude Code's [channel notification](https://docs.anthropic.com/en/docs/claude-code/notifications) system. See the [official Claude Code channels documentation](https://docs.anthropic.com/en/docs/claude-code/channels) for more details.
+
 ## Usage
 
-Once installed, the plugin runs automatically. Open two or more Claude Code sessions and they can talk to each other.
+Once running, the instances can talk to each other through MCP tools.
 
 ### MCP Tools
 
@@ -82,9 +100,21 @@ When a command arrives from another peer, Claude Code will automatically see it 
 
 | Environment Variable | Default | Description |
 |---------------------|---------|-------------|
-| `INTERCONNECT_PEER_NAME` | Auto-generated (e.g. `peer-a1b2`) | Override the peer name for this instance |
+| `INTERCONNECT_PEER_NAME` | Auto-generated (e.g. `peer-a1b2`) | Override the peer name (must match `/^[a-zA-Z0-9_-]{1,64}$/`) |
 | `INTERCONNECT_BROKER_PORT` | `4242` | Override the broker WebSocket port |
 | `INTERCONNECT_BROKER_PERSIST` | `0` | Set to `1` to keep the broker alive after all peers disconnect |
+| `INTERCONNECT_AUTH_TOKEN` | Auto-generated | Override the shared secret used for peer authentication |
+
+## Security
+
+The broker binds to `127.0.0.1` only — no remote network exposure.
+
+- **Shared secret authentication** — Peers must present a valid token when registering. The token is auto-generated on first use and stored at `~/.claude/interconnect/auth.token` (mode `0600`). Override with the `INTERCONNECT_AUTH_TOKEN` env var.
+- **CSWSH prevention** — WebSocket upgrade requests with an `Origin` header (i.e. from browsers) are rejected with HTTP 403. Only CLI WebSocket clients are allowed.
+- **Peer name validation** — Names must match `/^[a-zA-Z0-9_-]{1,64}$/` to prevent injection attacks.
+- **Message size limits** — Messages are capped at 1 MB to prevent memory exhaustion.
+- **Rate limiting** — Each peer is limited to 50 messages per second.
+- **Sender spoofing prevention** — The broker overwrites the `from` field on all messages with the authenticated sender's name.
 
 ## Protocol
 

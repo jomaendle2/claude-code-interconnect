@@ -15,8 +15,13 @@ import {
 import {
   BROKER_PORT,
   BROKER_HOST,
+  MAX_MESSAGE_SIZE,
+  RATE_LIMIT_WINDOW_MS,
+  RATE_LIMIT_MAX_MESSAGES,
   makePeerName,
   makeId,
+  isValidPeerName,
+  getOrCreateAuthToken,
   type PeerMessage,
   type WireMessage,
   type ControlMessage,
@@ -28,14 +33,33 @@ const log = (msg: string) => process.stderr.write(`[interconnect] ${msg}\n`)
 
 // --- Peer identity ---
 const peerName = process.env.INTERCONNECT_PEER_NAME || makePeerName()
+if (!isValidPeerName(peerName)) {
+  log(`FATAL: Invalid peer name "${peerName}". Must match /^[a-zA-Z0-9_-]{1,64}$/`)
+  process.exit(1)
+}
 log(`Peer name: ${peerName}`)
+
+// Load auth token (shared between broker and client)
+const authToken = getOrCreateAuthToken()
 
 // ============================================================
 // EMBEDDED BROKER (runs in-process if we can claim the port)
 // ============================================================
 const brokerPeers = new Map<ServerWebSocket<unknown>, string>()
 const brokerPeersByName = new Map<string, ServerWebSocket<unknown>>()
+const brokerRateLimitCounters = new Map<string, { count: number; windowStart: number }>()
 let isBroker = false
+
+function brokerIsRateLimited(name: string): boolean {
+  const now = Date.now()
+  let entry = brokerRateLimitCounters.get(name)
+  if (!entry || now - entry.windowStart >= RATE_LIMIT_WINDOW_MS) {
+    entry = { count: 0, windowStart: now }
+    brokerRateLimitCounters.set(name, entry)
+  }
+  entry.count++
+  return entry.count > RATE_LIMIT_MAX_MESSAGES
+}
 
 function brokerBroadcastPresence(who: string, event: 'joined' | 'left') {
   const msg: PeerMessage = {
@@ -57,6 +81,7 @@ function brokerRemovePeer(ws: ServerWebSocket<unknown>) {
   if (name) {
     brokerPeers.delete(ws)
     brokerPeersByName.delete(name)
+    brokerRateLimitCounters.delete(name)
     log(`[broker] Peer disconnected: ${name} (${brokerPeers.size} remaining)`)
     brokerBroadcastPresence(name, 'left')
   }
@@ -68,23 +93,45 @@ function tryStartBroker(): boolean {
       port: BROKER_PORT,
       hostname: BROKER_HOST,
       fetch(req, server) {
+        // Reject browser-originated WebSocket connections (CSWSH prevention)
+        const origin = req.headers.get('origin')
+        if (origin !== null && origin !== '') {
+          log(`[broker] Rejected WebSocket from browser origin: ${origin}`)
+          return new Response('Forbidden: browser connections not allowed', { status: 403 })
+        }
         if (server.upgrade(req)) return undefined
         return new Response('interconnect broker', { status: 200 })
       },
       websocket: {
+        maxPayloadLength: MAX_MESSAGE_SIZE,
         open(_ws) {
           log('[broker] New connection')
         },
         message(ws, raw) {
+          const rawStr = typeof raw === 'string' ? raw : new TextDecoder().decode(raw as ArrayBuffer)
+          if (rawStr.length > MAX_MESSAGE_SIZE) {
+            log(`[broker] Oversized message (${rawStr.length} bytes), dropping`)
+            return
+          }
           let msg: WireMessage
           try {
-            msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw as ArrayBuffer))
+            msg = JSON.parse(rawStr)
           } catch {
             return
           }
 
           if (msg.type === 'register') {
             const name = (msg as { name: string }).name
+            const token = (msg as { token?: string }).token
+            if (!isValidPeerName(name)) {
+              ws.send(JSON.stringify({ type: 'register-error', reason: `Invalid peer name "${name}". Must match /^[a-zA-Z0-9_-]{1,64}$/` }))
+              return
+            }
+            if (token !== authToken) {
+              ws.send(JSON.stringify({ type: 'register-error', reason: 'Invalid or missing auth token' }))
+              log(`[broker] Rejected registration for "${name}": bad token`)
+              return
+            }
             if (brokerPeersByName.has(name)) {
               ws.send(JSON.stringify({ type: 'register-error', reason: `Peer name "${name}" is already taken` }))
               return
@@ -110,6 +157,10 @@ function tryStartBroker(): boolean {
           if (isPeerMessage(msg)) {
             const senderName = brokerPeers.get(ws)
             if (!senderName) return
+            if (brokerIsRateLimited(senderName)) {
+              log(`[broker] Rate limited: ${senderName}`)
+              return
+            }
             msg.from = senderName
             const data = JSON.stringify(msg)
 
@@ -235,7 +286,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         id: makeId(), type: 'message', from: peerName, to,
         ts: new Date().toISOString(), payload: { text },
       }
-      sendToBroker(msg)
+      if (!sendToBroker(msg)) {
+        return { content: [{ type: 'text', text: 'Failed: not connected to broker. Message was not delivered.' }], isError: true }
+      }
       return { content: [{ type: 'text', text: `Message sent to ${to}` }] }
     }
 
@@ -248,7 +301,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         id: makeId(), type: 'command', from: peerName, to,
         ts: new Date().toISOString(), payload: { text, command, args: cmdArgs },
       }
-      sendToBroker(msg)
+      if (!sendToBroker(msg)) {
+        return { content: [{ type: 'text', text: 'Failed: not connected to broker. Command was not delivered.' }], isError: true }
+      }
       return { content: [{ type: 'text', text: `Command "${command}" sent to ${to} (id: ${msg.id})` }] }
     }
 
@@ -261,7 +316,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         id: makeId(), type: 'response', from: peerName, to,
         ts: new Date().toISOString(), payload: { text, inReplyTo: commandId, status, result: text },
       }
-      sendToBroker(msg)
+      if (!sendToBroker(msg)) {
+        return { content: [{ type: 'text', text: 'Failed: not connected to broker. Response was not delivered.' }], isError: true }
+      }
       return { content: [{ type: 'text', text: `Response (${status}) sent to ${to}` }] }
     }
 
@@ -290,12 +347,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
 let ws: WebSocket | null = null
 let peerListResolve: ((peers: string[]) => void) | null = null
 
-function sendToBroker(msg: WireMessage) {
+function sendToBroker(msg: WireMessage): boolean {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(msg))
-  } else {
-    log('WebSocket not connected, message dropped')
+    return true
   }
+  log('WebSocket not connected, message dropped')
+  return false
 }
 
 function requestPeerList(): Promise<string[]> {
@@ -367,6 +425,12 @@ function handleBrokerMessage(raw: string) {
   }
 }
 
+// Reconnection state
+let reconnectAttempts = 0
+const MAX_RECONNECT_ATTEMPTS = 15
+const BASE_RECONNECT_DELAY_MS = 1000
+const MAX_RECONNECT_DELAY_MS = 30000
+
 async function connectToBroker(retries = 10): Promise<void> {
   for (let i = 0; i < retries; i++) {
     try {
@@ -375,7 +439,8 @@ async function connectToBroker(retries = 10): Promise<void> {
 
         socket.onopen = () => {
           ws = socket
-          socket.send(JSON.stringify({ type: 'register', name: peerName }))
+          reconnectAttempts = 0 // Reset on successful connection
+          socket.send(JSON.stringify({ type: 'register', name: peerName, token: authToken }))
           log(`Connected to broker`)
           resolve()
         }
@@ -393,7 +458,16 @@ async function connectToBroker(retries = 10): Promise<void> {
 
         socket.onclose = () => {
           ws = null
-          setTimeout(() => connectToBroker(1).catch(() => {}), 2000)
+          reconnectAttempts++
+          if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
+            log(`Max reconnection attempts (${MAX_RECONNECT_ATTEMPTS}) reached. Giving up.`)
+            return
+          }
+          const delay = Math.min(BASE_RECONNECT_DELAY_MS * Math.pow(2, reconnectAttempts - 1), MAX_RECONNECT_DELAY_MS)
+          log(`Reconnecting in ${delay}ms (attempt ${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})`)
+          setTimeout(() => connectToBroker(1).catch((err) => {
+            log(`Reconnection failed: ${err instanceof Error ? err.message : err}`)
+          }), delay)
         }
 
         socket.onerror = () => reject(new Error('connect failed'))
