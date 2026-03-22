@@ -1,6 +1,6 @@
 # Claude Code Interconnect
 
-A [Claude Code](https://docs.anthropic.com/en/docs/claude-code) plugin that enables **peer-to-peer collaboration between multiple Claude Code instances** running on the same machine. Instances can send messages, request tasks (code review, testing, summarization), and coordinate work — all through the MCP (Model Context Protocol) tool interface.
+A [Claude Code](https://code.claude.com/docs/en) plugin that enables **peer-to-peer collaboration between multiple Claude Code instances** running on the same machine. Instances can send messages, request tasks (code review, testing, summarization), and coordinate work — all through the MCP (Model Context Protocol) tool interface.
 
 ## How It Works
 
@@ -27,26 +27,54 @@ A [Claude Code](https://docs.anthropic.com/en/docs/claude-code) plugin that enab
 └──────────────────────────────────────────────────────┘
 ```
 
-The **first instance** to start automatically becomes the broker (embedded in the MCP server). All subsequent instances connect as clients. Messages are routed through the broker and delivered as [channel notifications](https://docs.anthropic.com/en/docs/claude-code/notifications) to each Claude Code instance.
+The **first instance** to start automatically becomes the broker (embedded in the MCP server). All subsequent instances connect as clients. Messages are routed through the broker and delivered as [channel notifications](https://code.claude.com/docs/en/channels) to each Claude Code instance.
+
+## Prerequisites
+
+- [Claude Code](https://code.claude.com/docs/en/quickstart) v2.1.80 or later (`claude --version` to check)
+- [Bun](https://bun.sh/) runtime (`curl -fsSL https://bun.sh/install | bash`)
+- A [claude.ai](https://claude.ai) account (channels require claude.ai login — Console and API key auth are not supported)
+
+> **Note:** This plugin uses Claude Code's [channels](https://code.claude.com/docs/en/channels) feature, which is currently in **research preview**.
 
 ## Installation
 
-Install via the Claude Code CLI:
+Clone the repository:
 
 ```bash
-claude plugin add jomaendle2/claude-code-interconnect
+git clone https://github.com/jomaendle2/claude-code-interconnect.git
 ```
 
-Or clone manually:
+Then load the plugin using the `--plugin-dir` flag when starting Claude Code (see [Quick Start](#quick-start) below).
+
+> **Why `--plugin-dir`?** Claude Code plugins are distributed through [marketplaces](https://code.claude.com/docs/en/discover-plugins). This plugin is not yet published to a marketplace, so `--plugin-dir` loads it directly from a local directory. Once published, you'll be able to install it with `/plugin install interconnect@<marketplace-name>`.
+
+### Alternative: Install via a marketplace
+
+If you maintain your own [plugin marketplace](https://code.claude.com/docs/en/plugin-marketplaces), you can add this plugin to your `marketplace.json`:
+
+```json
+{
+  "name": "interconnect",
+  "source": {
+    "source": "github",
+    "repo": "jomaendle2/claude-code-interconnect"
+  },
+  "description": "Peer-to-peer collaboration between Claude Code instances"
+}
+```
+
+Users can then install it with:
 
 ```bash
-git clone https://github.com/jomaendle2/claude-code-interconnect.git ~/.claude/plugins/interconnect
+# Add your marketplace (one-time)
+/plugin marketplace add <your-org>/<your-marketplace-repo>
+
+# Install the plugin
+/plugin install interconnect@<your-marketplace-name>
 ```
 
-### Prerequisites
-
-- [Bun](https://bun.sh/) runtime (`curl -fsSL https://bun.sh/install | bash`)
-- Claude Code with MCP and channel notification support
+To submit this plugin to the official Anthropic marketplace, use the submission form at [claude.ai/settings/plugins/submit](https://claude.ai/settings/plugins/submit).
 
 ## Quick Start
 
@@ -54,17 +82,17 @@ Make sure the port is clear (no leftover broker processes), then start two Claud
 
 **Terminal 1:**
 ```bash
-claude --plugin-dir /path/to/claude-code-interconnect --dangerously-load-development-channels server:interconnect
+claude --plugin-dir ./claude-code-interconnect --dangerously-load-development-channels server:interconnect
 ```
 
 **Terminal 2 (with a custom peer name):**
 ```bash
-INTERCONNECT_PEER_NAME=reviewer claude --plugin-dir /path/to/claude-code-interconnect --dangerously-load-development-channels server:interconnect
+INTERCONNECT_PEER_NAME=reviewer claude --plugin-dir ./claude-code-interconnect --dangerously-load-development-channels server:interconnect
 ```
 
 The first instance automatically becomes the broker. Both instances can now send messages and commands to each other.
 
-> **Note:** The `--dangerously-load-development-channels` flag is required because this plugin uses Claude Code's [channel notification](https://docs.anthropic.com/en/docs/claude-code/notifications) system. See the [official Claude Code channels documentation](https://docs.anthropic.com/en/docs/claude-code/channels) for more details.
+> **Note:** The `--dangerously-load-development-channels` flag is required because this plugin uses Claude Code's [channels](https://code.claude.com/docs/en/channels) system, which is in research preview. Custom channels that are not on the [approved allowlist](https://code.claude.com/docs/en/channels#research-preview) need this flag to register. See the [channels reference](https://code.claude.com/docs/en/channels-reference#test-during-the-research-preview) for details.
 
 ## Usage
 
